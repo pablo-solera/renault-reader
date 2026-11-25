@@ -96,7 +96,8 @@ Las peticiones y colas anteriores (`renault-reader:job:*`, `renault-labours`, `r
 
 Ver `.env.example`. Valores que conservan la semántica anterior: `POLL_INTERVAL_MS` (30 s entre consultas al History),
 `JOB_TIMEOUT_MS` (24 h de espera máxima), `JOB_CONCURRENCY`. `RENAULT_TOKEN_TTL_SECONDS` indica cuánto se reutiliza el token
-de ASMDOR (no informa su caducidad); un 401 lo renueva antes.
+de ASMDOR (no informa su caducidad); un 401 lo renueva antes. `API_LANGUAGE` (opcional, por ejemplo `es`) es el idioma de las
+extracciones de labours cuya petición no indica ninguno; sin ella, esas peticiones se rechazan.
 
 ## Docker
 

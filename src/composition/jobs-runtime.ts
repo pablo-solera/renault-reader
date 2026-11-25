@@ -72,7 +72,7 @@ export function createJobsRuntime(services: JobsRuntimeServices) {
     isRequestStalled,
     workerLiveness,
     state: (requestId: string) => repository.get(requestId),
-    enqueueRequest: (resource: Resource, input: CreateRequest) => enqueueRequestUseCase(resource, input, { repository, locks, queue }),
+    enqueueRequest: (resource: Resource, input: CreateRequest) => enqueueRequestUseCase(resource, input, { repository, locks, queue, defaultLanguage: settings.API_LANGUAGE }),
     listRequests: (resource: Resource, filters: RequestListFilters, cursor: string | undefined, limit: number) => listRequestsUseCase(resource, filters, cursor, limit, {
       ensureIndex: target => services.requests.indexes[target].ensure(),
       fetchRequestIds: (target, cutoff, after, count) => services.requests.indexes[target].fetchRequestIds(cutoff, after, count),

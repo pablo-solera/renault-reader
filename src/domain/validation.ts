@@ -45,9 +45,9 @@ function editionOf(value: string | undefined) {
 
 const languageOf = (value: string | undefined) => value?.trim().toLowerCase() || undefined;
 
-export function validateLabourInput(raw: CreateRequest, now: Date = new Date()): LabourInput {
+export function validateLabourInput(raw: CreateRequest, now: Date = new Date(), defaultLanguage?: string): LabourInput {
   const selection = parse(labourSelectionSchema, raw.selection);
-  const language = languageOf(raw.language);
+  const language = languageOf(raw.language) ?? languageOf(defaultLanguage);
   if (!language) throw new ValidationError("language is required for labours");
   return {
     resource: "labours", manufacturer: manufacturerOf(raw), date: yyyymmdd(now), language,

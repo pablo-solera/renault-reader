@@ -52,7 +52,7 @@ function world(options: { families?: string[] } = {}) {
     }
     throw new Error("queue never drained");
   }
-  const enqueue = (resource: "labours" | "parts", body: any) => enqueueRequestUseCase(resource, body, { repository: repo.repository, locks: lockSet.locks, queue: queue.queue, now: () => now });
+  const enqueue = (resource: "labours" | "parts", body: any, defaultLanguage?: string) => enqueueRequestUseCase(resource, body, { repository: repo.repository, locks: lockSet.locks, queue: queue.queue, now: () => now, defaultLanguage });
   return { ...repo, ...queue, ...lockSet, ...memory, renault, events, flags, cancelDeps, processor, drain, enqueue, setShuttingDown: (value: boolean) => { shuttingDown = value; } };
 }
 
@@ -65,6 +65,14 @@ describe("enqueue", () => {
     expect(state.units).toHaveLength(1);
     expect(w.jobs.get(state.queueJobId!)?.job).toEqual({ requestId, runId: state.runId!, index: 0 });
     expect(w.owners.get(state.units[0]!.path)).toBe(requestId);
+  });
+
+  test("a labour request without a language takes the default one", async () => {
+    const w = world();
+    const { language: _language, ...withoutLanguage } = labourBody as Record<string, unknown>;
+    await expect(w.enqueue("labours", withoutLanguage)).rejects.toThrow("language");
+    const requestId = await w.enqueue("labours", withoutLanguage, "es");
+    expect(w.states.get(requestId)!.input).toMatchObject({ language: "es" });
   });
 
   test("an identical request is a conflict while the first one is active", async () => {

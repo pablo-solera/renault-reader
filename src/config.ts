@@ -9,6 +9,7 @@ const envSchema = z.object({
   PORT: positive(3000),
   REDIS_URL: z.string().default("redis://127.0.0.1:6379"),
   STATE_TTL_SECONDS: positive(604800),
+  API_LANGUAGE: z.preprocess(emptyToUndefined, z.string().optional()),
   RENAULT_MANUFACTURERS: z.string().default("RENAULT,DACIA"),
   RENAULT_API_BASE: z.string().url().default("https://opeeu.a5m.opeeu.asdh.aws.renault.com/api/"),
   GIGYA_API_BASE: z.string().url().default("https://accounts.eu1.gigya.com"),
