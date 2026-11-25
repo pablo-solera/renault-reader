@@ -67,6 +67,13 @@ describe("request validation", () => {
     expect(() => validateLabourInput({ manufacturer: "RENAULT", selection: labourRaw.selection }, now)).toThrow("language");
   });
 
+  test("uses the default language (API_LANGUAGE) of a labour request that names none", () => {
+    const withoutLanguage = { manufacturer: "RENAULT", selection: labourRaw.selection };
+    expect(validateLabourInput(withoutLanguage, now, " ES ").language).toBe("es");
+    expect(validateLabourInput({ ...withoutLanguage, language: "en" }, now, "es").language).toBe("en");
+    expect(() => validateLabourInput(withoutLanguage, now, "")).toThrow("language");
+  });
+
   test("normalizes a parts request like the Access model form", () => {
     const input = validatePartsInput(partsRaw, now);
     expect(input).toMatchObject({ resource: "parts", manufacturer: "DACIA", axCode: "5208", edition: "02/0", family: "X1310", modelIds: ["M1", "M2"], date: "20261117" });

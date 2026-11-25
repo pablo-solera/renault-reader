@@ -14,6 +14,12 @@ describe("config", () => {
     expect(config.manufacturers).toEqual(["RENAULT"]);
   });
 
+  test("API_LANGUAGE is optional and an empty value counts as unset", () => {
+    expect(loadConfig({}).API_LANGUAGE).toBeUndefined();
+    expect(loadConfig({ API_LANGUAGE: "" }).API_LANGUAGE).toBeUndefined();
+    expect(loadConfig({ API_LANGUAGE: "es" }).API_LANGUAGE).toBe("es");
+  });
+
   test("rejects non-positive numbers", () => {
     expect(() => loadConfig({ POLL_INTERVAL_MS: "0" })).toThrow();
   });

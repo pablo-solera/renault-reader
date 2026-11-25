@@ -14,12 +14,14 @@ export type EnqueueRequestDependencies = {
   queue: RequestQueue;
   now?: () => Date;
   newId?: () => string;
+  /** Language of the labours that do not name one (API_LANGUAGE). */
+  defaultLanguage?: string;
 };
 
 /** Creates the request: validate, lock the S3 folders, persist, then queue the first unit. Rolls back on failure. */
 export async function enqueueRequestUseCase(resource: Resource, raw: CreateRequest, dependencies: EnqueueRequestDependencies): Promise<string> {
   const now = dependencies.now ?? (() => new Date());
-  const input = resource === "labours" ? validateLabourInput(raw, now()) : validatePartsInput(raw, now());
+  const input = resource === "labours" ? validateLabourInput(raw, now(), dependencies.defaultLanguage) : validatePartsInput(raw, now());
   const requestId = (dependencies.newId ?? randomUUID)();
   const units = initialUnits(input);
   const paths = lockPaths(input, units);
