@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { ConflictError, NotFoundError } from "@pablosla/core-reader/domain/errors";
 import type { RequestRepository } from "../ports/request-repository.js";
-import { isQueueJobPending, type RequestQueue } from "../ports/request-queue.js";
+import { isQueueJobPending, requestJobId, type RequestQueue } from "../ports/request-queue.js";
 import type { ScopeLocks } from "../ports/scope-locks.js";
 import { resumableUnitIndex } from "../../domain/progress.js";
 import { finalizeCancelledRequest, requestLockPaths, type CancelRequestDependencies } from "./cancel-request.js";
@@ -41,11 +41,17 @@ export async function resumeRequestUseCase(requestId: string, force: boolean, de
 
   const runId = randomUUID();
   const unit = state.units[index]!;
+  const queueJobId = requestJobId({ requestId, runId, index });
+  const releaseLocks = () => dependencies.locks.release(paths, requestId).catch(() => undefined);
+  // The new run is saved before its job exists: a worker that picks the job up at once must already find its run id in the state.
+  // Only the call that still sees the state it read may resume it, so two concurrent resumes cannot both queue a job.
+  const resumed = await dependencies.repository.patch(requestId, { status: "queued", stage: `${unit.unit}:queued`, runId, queueJobId }, ["error", "errorCode"], { runId: state.runId, status: state.status });
+  if (!resumed) { await releaseLocks(); throw new ConflictError("The request changed while it was being resumed; try again", { requestId }); }
   try {
-    const queueJobId = await dependencies.queue.enqueue({ requestId, runId, index });
-    await dependencies.repository.patch(requestId, { status: "queued", stage: `${unit.unit}:queued`, runId, queueJobId }, ["error", "errorCode"]);
+    await dependencies.queue.enqueue({ requestId, runId, index });
   } catch (error) {
-    await dependencies.locks.release(paths, requestId).catch(() => undefined);
+    await dependencies.repository.patch(requestId, { status: state.status, stage: state.stage, runId: state.runId, queueJobId: state.queueJobId, error: state.error, errorCode: state.errorCode }, [], { runId }).catch(() => undefined);
+    await releaseLocks();
     throw error;
   }
   return { requestId, resumedAtUnit: unit.unit, queue: dependencies.queueName };

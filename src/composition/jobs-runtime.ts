@@ -1,6 +1,7 @@
 import { createBullMqWorker } from "@pablosla/core-reader/infrastructure/bullmq/adapter";
 import type { Logger } from "@pablosla/core-reader/application/ports/runtime";
 import type { CancellationFlags, RunHeartbeat } from "@pablosla/core-reader/infrastructure/redis/run-state";
+import { superviseRun } from "@pablosla/core-reader/infrastructure/redis/run-supervisor";
 import type { Redis } from "ioredis";
 import type { AppConfig } from "../config.js";
 import type { ArtifactStore } from "../application/ports/artifact-store.js";
@@ -11,7 +12,7 @@ import type { ScopeLocks } from "../application/ports/scope-locks.js";
 import { enqueueRequestUseCase } from "../application/use-cases/enqueue-request.js";
 import { extractUnit } from "../application/use-cases/extract-unit.js";
 import { deriveFamiliesUseCase } from "../application/use-cases/derive-families.js";
-import { processUnitUseCase } from "../application/use-cases/process-unit.js";
+import { StaleRunError, processUnitUseCase } from "../application/use-cases/process-unit.js";
 import { cancelRequestUseCase, finalizeCancelledRequest, requestLockPaths, type CancelRequestDependencies } from "../application/use-cases/cancel-request.js";
 import { recoverRequests, resumeRequestUseCase, type ResumeRequestDependencies } from "../application/use-cases/resume-request.js";
 import { listRequestsUseCase } from "../application/use-cases/list-requests.js";
@@ -95,19 +96,24 @@ export function createJobsRuntime(services: JobsRuntimeServices) {
       const { requestId, runId } = job.data;
       const controller = new AbortController();
       running.add(controller);
-      const beat = () => heartbeat.beat(requestId, runId).catch(() => undefined);
-      await beat();
-      const timer = setInterval(() => {
-        void beat();
-        void flags.isRequested(requestId).then(requested => { if (requested) controller.abort(); }).catch(() => undefined);
-      }, services.cancelPollMs ?? 5000);
+      // The first beat is awaited before the timer starts, so a failure there leaves nothing running. The signal aborts on a cancellation request.
+      const run = await superviseRun({ requestId, runId, heartbeat, cancellation: flags, intervalMs: services.cancelPollMs ?? 5000, logger });
+      run.signal.addEventListener("abort", () => controller.abort(), { once: true });
+      if (run.signal.aborted) controller.abort();
+      // Every write of this run is guarded by its run id: once another run owns the request, this one stops instead of overwriting it.
+      const update = async (id: string, patch: Partial<RenaultRequestState>, deletedKeys?: string[]) => {
+        const result = await repository.patch(id, patch, deletedKeys, { runId });
+        if (!result && (await repository.get(id))?.runId !== runId && await repository.get(id)) throw new StaleRunError();
+        return result;
+      };
       try {
         return await processUnitUseCase(job.data, {
-          state: { get: id => repository.get(id), update: (id, patch, deletedKeys) => repository.patch(id, patch, deletedKeys) },
+          state: { get: id => repository.get(id), update },
           cancellation: { isRequested: id => flags.isRequested(id), finalize: id => finalizeCancelledRequest(id, cancelDeps) },
           worker: { isShuttingDown: () => shuttingDown },
           extract: (state, index, hooks) => extractUnit({ requestId, input: state.input, unit: state.units[index]!, families: state.families }, {
             api: services.api, store, pollIntervalMs: settings.POLL_INTERVAL_MS, timeoutMs: settings.JOB_TIMEOUT_MS, signal: controller.signal, onStage: hooks.onStage,
+            warn: (event, data) => logger.warn(event, { requestId, ...data }),
           }),
           families: state => {
             if (state.input.resource !== "parts") throw new Error("Only parts requests derive families");
@@ -118,7 +124,7 @@ export function createJobsRuntime(services: JobsRuntimeServices) {
           logger,
         });
       } finally {
-        clearInterval(timer);
+        run.stop();
         running.delete(controller);
         await heartbeat.clear(requestId, runId).catch(() => undefined);
       }

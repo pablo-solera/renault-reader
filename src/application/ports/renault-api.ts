@@ -1,3 +1,4 @@
+import type { Readable } from "node:stream";
 import type { Json, RenaultQuery } from "../../domain/renault-query.js";
 
 /** The ASMDOR calls the reader makes, already authenticated as the configured account. */
@@ -10,5 +11,6 @@ export interface RenaultApi {
   launch(query: RenaultQuery, payload: Json): Promise<void>;
   history(): Promise<Json>;
   downloadUrl(filePath: string, fileName: string, queryCode: string): Promise<Json>;
-  download(url: string): Promise<{ bytes: Uint8Array; contentType: string | null }>;
+  /** The export as a stream: it can be larger than memory. */
+  download(url: string): Promise<{ stream: Readable; contentType: string | null }>;
 }

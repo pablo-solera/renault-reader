@@ -32,7 +32,12 @@ export async function cancelRequestUseCase(requestId: string, dependencies: Canc
   if (state.status === "cancelled" || state.status === "cancelling") return { requestId, status: state.status };
 
   await dependencies.flags.request(requestId);
-  await dependencies.repository.patch(requestId, { status: "cancelling", stage: "cancelling" });
+  // Guarded by the status that was read: a request that completed meanwhile must not be turned into cancelling.
+  const marked = await dependencies.repository.patch(requestId, { status: "cancelling", stage: "cancelling" }, [], { status: state.status });
+  if (!marked) {
+    await dependencies.flags.clear(requestId).catch(() => undefined);
+    throw new ConflictError("The request changed while it was being cancelled; try again", { requestId });
+  }
   const job = state.queueJobId ? await dependencies.queue.getJob(state.queueJobId) : null;
   if (job?.state === "active") return { requestId, status: "cancelling" };
   if (job && isQueueJobPending(job.state) || job?.state === "failed") await dependencies.queue.remove(job.id);

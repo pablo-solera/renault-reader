@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import { zipSync, strToU8 } from "fflate";
 import type { ArtifactStore } from "../../src/application/ports/artifact-store.js";
 import type { RenaultApi } from "../../src/application/ports/renault-api.js";
@@ -13,6 +14,7 @@ export function memoryStore(prefix = "") {
   const store: ArtifactStore = {
     objectKey: (...parts) => [prefix, ...parts].filter(Boolean).join("/"),
     putObject: async (key, body) => { objects.set(key, body); order.push(key); },
+    putStream: async (key, body) => { const chunks: Buffer[] = []; for await (const chunk of body) chunks.push(Buffer.from(chunk as Buffer)); objects.set(key, new Uint8Array(Buffer.concat(chunks))); order.push(key); },
     putJson: async (key, value) => { objects.set(key, JSON.stringify(value)); order.push(key); },
     getJsonIfExists: async <T>(key: string) => objects.has(key) ? JSON.parse(String(objects.get(key))) as T : undefined,
     getBytes: async key => {
@@ -107,7 +109,7 @@ export function fakeRenault(options: FakeApiOptions = {}) {
       return { responseData: ready ? [{ requestedQueryId: "remote-1", fileName: lastFile, exportStatus: "Completed", filePath: "biz/path/x/" }] : [] };
     },
     downloadUrl: async (filePath, fileName) => { calls.downloadUrl.push(`${filePath}|${fileName}`); return { responseData: { downloadUrl: `https://files.test/${fileName}` } }; },
-    download: async url => { const name = url.split("/").pop()!; calls.download.push(name); return { bytes: options.files?.(name) ?? strToU8(`raw:${name}`), contentType: "zip" }; },
+    download: async url => { const name = url.split("/").pop()!; calls.download.push(name); return { stream: Readable.from([Buffer.from(options.files?.(name) ?? strToU8(`raw:${name}`))]), contentType: "zip" }; },
   };
   return { api, calls };
 }

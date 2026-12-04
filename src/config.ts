@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { UnavailableError } from "@pablosla/core-reader/domain/errors";
+import { withoutEmptyValues } from "@pablosla/core-reader/shared/env";
 
 const emptyToUndefined = (value: unknown) => value === "" ? undefined : value;
 const boolean = (fallback: "true" | "false") => z.enum(["true", "false"]).default(fallback);
@@ -38,7 +40,8 @@ const envSchema = z.object({
 export type AppConfig = z.infer<typeof envSchema> & { s3ForcePathStyle: boolean; s3AutoCreateBucket: boolean; manufacturers: string[] };
 
 export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
-  const raw = envSchema.parse(env);
+  // A blank line of .env.example (S3_BUCKET=, API_LANGUAGE=) means "not set", so the default applies.
+  const raw = envSchema.parse(withoutEmptyValues(env));
   return {
     ...raw,
     s3ForcePathStyle: raw.S3_FORCE_PATH_STYLE === "true",
@@ -50,7 +53,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {
 /** Credentials come only from the environment; they are never accepted over HTTP or stored in Redis. */
 export function requireRenaultCredentials(settings: Pick<AppConfig, "RENAULT_EMAIL" | "RENAULT_PASSWORD" | "GIGYA_API_KEY">) {
   const email = settings.RENAULT_EMAIL.trim();
-  if (!email || !settings.RENAULT_PASSWORD) throw new Error("RENAULT_EMAIL and RENAULT_PASSWORD are required");
-  if (!settings.GIGYA_API_KEY) throw new Error("GIGYA_API_KEY is required");
+  // The service cannot work without them: 503, not an internal error.
+  if (!email || !settings.RENAULT_PASSWORD) throw new UnavailableError("RENAULT_EMAIL and RENAULT_PASSWORD are required");
+  if (!settings.GIGYA_API_KEY) throw new UnavailableError("GIGYA_API_KEY is required");
   return { email, password: settings.RENAULT_PASSWORD };
 }
+
+/** Where the files live: bucket and prefix. Redis locks are keyed by it so deployments that share a Redis but not an S3 location never block each other. */
+export const storageIdentity = (settings: Pick<AppConfig, "S3_BUCKET" | "S3_PREFIX">) => settings.S3_PREFIX ? `${settings.S3_BUCKET}/${settings.S3_PREFIX}` : settings.S3_BUCKET;
