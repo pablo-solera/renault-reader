@@ -10,6 +10,8 @@ import { buildUnitManifest } from "../../domain/manifest.js";
 import { normalizeContentType } from "../../domain/normalize.js";
 import type { RequestInput, UnitSummary } from "../../domain/request.js";
 import { discoverExport } from "./discover-export.js";
+import { knownRemoteExport, waitForHistory } from "../renault/history.js";
+import { assertSameSettings, preferredFormat } from "../renault/unit-settings.js";
 
 export type ExtractUnitContext = {
   requestId: string;
@@ -39,67 +41,6 @@ const safeFileName = (fileName: string) => fileName.replace(/[\\/]/g, "_").repla
 function stopIfAborted(signal?: AbortSignal) {
   if (signal?.aborted) throw new RequestAbortedError();
 }
-
-/** A History row of this export. An id match is exact (compared as text, ASMDOR may send it as a number); the label match is only for exports that were already available, whose id is unknown. */
-function findHistoryRow(rows: Json[], remoteRequestId: string, fileName: string, queryCode: string): Json | undefined {
-  const byId = rows.find(candidate => String(candidate.requestedQueryId) === remoteRequestId && candidate.fileName === fileName);
-  if (byId || remoteRequestId !== "available") return byId;
-  return rows.find(candidate => candidate.queryLabel?.startsWith(`${queryCode} `) && candidate.fileName === fileName);
-}
-
-const historyRows = (response: Json): Json[] => Array.isArray(response.responseData) ? response.responseData : [];
-
-/** A poll that fails for a transient reason (network, gateway) is tried again at the next tick; the wait can last hours and one blip must not throw it away. */
-const isTransientPollFailure = (error: unknown) => isTransientNetworkError(error) || (error instanceof UpstreamError && isTransientNetworkError((error as { cause?: unknown }).cause)) || (error as { status?: unknown })?.status === 502 || (error as { status?: unknown })?.status === 503 || (error as { status?: unknown })?.status === 504;
-
-async function waitForHistory(api: RenaultApi, remoteRequestId: string, fileName: string, queryCode: string, dependencies: ExtractUnitDependencies): Promise<Json> {
-  const deadline = Date.now() + dependencies.timeoutMs;
-  while (Date.now() < deadline) {
-    stopIfAborted(dependencies.signal);
-    try {
-      const row = findHistoryRow(historyRows(await api.history()), remoteRequestId, fileName, queryCode);
-      if (row && isHistoryDownloadable(row)) return row;
-    } catch (error) {
-      if (error instanceof RequestAbortedError || !isTransientPollFailure(error)) throw error;
-      dependencies.warn?.("history_poll_failed", { remoteRequestId, error: error instanceof Error ? error.message : String(error) });
-    }
-    // Progress is informative: a failing state write must not end a wait that may have lasted hours.
-    await dependencies.onStage("waiting_for_renault", { remoteRequestId }).catch(() => undefined);
-    await sleepWithSignal(dependencies.pollIntervalMs, dependencies.signal);
-  }
-  throw new UnavailableError("Timed out waiting for Renault History", { remoteRequestId, fileName });
-}
-
-/** Whether History already knows an export launched by an earlier run: if it does, that run's wait is continued instead of launching a second export. */
-async function knownRemoteExport(api: RenaultApi, remoteRequestId: string, fileName: string, queryCode: string): Promise<boolean> {
-  try { return findHistoryRow(historyRows(await api.history()), remoteRequestId, fileName, queryCode) !== undefined; }
-  catch { return false; }
-}
-
-/** The settings a stored unit was extracted with must be the ones requested: the same folder holds one export, not one per setting. */
-function assertSameSettings(input: RequestInput, unit: UnitSummary, details: Record<string, unknown>) {
-  const differences: Record<string, { stored: unknown; requested: unknown }> = {};
-  const compare = (field: string, requested: unknown) => {
-    if (requested === undefined || details[field] === undefined) return;
-    if (JSON.stringify(details[field]) !== JSON.stringify(requested)) differences[field] = { stored: details[field], requested };
-  };
-  compare("range", input.range);
-  compare("format", input.format);
-  compare("language", input.language);
-  if (input.resource === "labours") compare("publishedAfter", input.publishedAfter);
-  if (input.resource === "parts") compare("modelIds", input.modelIds);
-  if (Object.keys(differences).length) {
-    throw new ConflictError(`${unit.unit} is already stored for this folder and date with other settings (${Object.keys(differences).join(", ")}); request the same settings or another date`, { unit: unit.unit, differences });
-  }
-}
-
-/** REF04 and REF05 are read by the reader itself, so they must be JSON whatever the account's first format is. */
-const READ_BY_READER = new Set(["REF04", "REF05"]);
-const preferredFormat = (requested: string | undefined, formats: string[], queryCode: string) => {
-  if (requested) return requested;
-  if (READ_BY_READER.has(queryCode)) return formats.find(format => format.toLowerCase() === "json") ?? formats[0];
-  return formats[0];
-};
 
 /**
  * Extracts one Renault export and stores it raw: ASMDOR status check, launch, History polling, presigned URL, download,
