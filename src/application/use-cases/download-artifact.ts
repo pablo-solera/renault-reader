@@ -1,6 +1,6 @@
 import { NotDownloadableError, NotFoundError, NotReadyError } from "@pablosla/core-reader/domain/errors";
 import type { RenaultRequestState, Resource } from "../../domain/request.js";
-import { requestArtifacts, type ObjectLocator } from "../../interfaces/http/state-mapper.js";
+import { requestArtifacts, type ObjectLocator } from "../../domain/artifacts.js";
 
 export type DownloadArtifactDependencies = ObjectLocator & {
   getState(requestId: string): Promise<RenaultRequestState | null>;
