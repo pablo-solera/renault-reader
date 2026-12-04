@@ -68,33 +68,35 @@ export function createRenaultContainer(settings: AppConfig = loadConfig(process.
     cancelPollMs: options.cancelPollMs,
   });
 
-  const app = createApp({
-    readyChecks: { redis: () => redis.ping().then(() => undefined), s3: objectStorage.checkBucket, worker: () => workerLock.assertAlive(redis) },
-    openApi: buildRenaultOpenApi(settings.PORT),
-    docsHtml,
-    manufacturers: () => settings.manufacturers,
-    modelOptions: createModelOptionsHandler(async query => {
-      try { return await getModelOptionsUseCase(query, api); }
-      catch (error) {
-        if (error instanceof Error && error.name === "TokenError") throw new UnavailableError(error.message, undefined, { cause: error });
-        throw error;
-      }
-    }),
-    createRequest: jobs.enqueueRequest,
-    listRequests: jobs.listRequests,
-    getState: jobs.state,
-    cancelRequest: jobs.cancelRequest,
-    resumeRequest: jobs.resumeRequest,
-    downloadArtifact: jobs.downloadArtifact,
-    mapSummary: state => toRequestSummary(state, objectStorage),
-    async mapState(state) {
-      const [worker, stalled] = await Promise.all([jobs.workerLiveness(), jobs.isRequestStalled(state.requestId, state)]);
-      return toRequestState(state, objectStorage, { worker, stalled });
-    },
-  });
+    // The Express app is only built by the process that serves the API: a worker never needs it.
+  let appInstance: ReturnType<typeof createApp> | undefined;
+  const buildApp = () => createApp({
+      readyChecks: { redis: () => redis.ping().then(() => undefined), s3: objectStorage.checkBucket, worker: () => workerLock.assertAlive(redis) },
+      openApi: buildRenaultOpenApi(settings.PORT),
+      docsHtml,
+      manufacturers: () => settings.manufacturers,
+      modelOptions: createModelOptionsHandler(async query => {
+        try { return await getModelOptionsUseCase(query, api); }
+        catch (error) {
+          if (error instanceof Error && error.name === "TokenError") throw new UnavailableError(error.message, undefined, { cause: error });
+          throw error;
+        }
+      }),
+      createRequest: jobs.enqueueRequest,
+      listRequests: jobs.listRequests,
+      getState: jobs.state,
+      cancelRequest: jobs.cancelRequest,
+      resumeRequest: jobs.resumeRequest,
+      downloadArtifact: jobs.downloadArtifact,
+      mapSummary: state => toRequestSummary(state, objectStorage),
+      async mapState(state) {
+        const [worker, stalled] = await Promise.all([jobs.workerLiveness(), jobs.isRequestStalled(state.requestId, state)]);
+        return toRequestState(state, objectStorage, { worker, stalled });
+      },
+    });
 
   return {
-    config: settings, redis, objectStorage, workerLock, jobs, logger, app,
+    config: settings, redis, objectStorage, workerLock, jobs, logger, get app() { return appInstance ??= buildApp(); },
     close: async () => { await queue.close(); await redis.quit(); },
   };
 }
