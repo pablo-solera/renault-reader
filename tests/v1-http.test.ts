@@ -110,13 +110,32 @@ describe("Renault v1 HTTP contract", () => {
 
   test("cancel answers 200 or 202 and resume 202; a conflict is a 409", async () => {
     await withServer(async baseUrl => {
+      expect((await post(`${baseUrl}/v1/labours`, labourBody)).status).toBe(202);
       expect((await post(`${baseUrl}/v1/labours/${requestId}/cancel`, {})).status).toBe(200);
       expect((await post(`${baseUrl}/v1/labours/${requestId}/resume`, {})).status).toBe(202);
     });
     await withServer(async baseUrl => {
-      expect((await post(`${baseUrl}/v1/parts/${requestId}/cancel`, {})).status).toBe(202);
-      expect((await post(`${baseUrl}/v1/parts/${requestId}/resume`, { force: true })).status).toBe(409);
+      expect((await post(`${baseUrl}/v1/labours`, labourBody)).status).toBe(202);
+      expect((await post(`${baseUrl}/v1/labours/${requestId}/cancel`, {})).status).toBe(202);
+      expect((await post(`${baseUrl}/v1/labours/${requestId}/resume`, { force: true })).status).toBe(409);
     }, { cancelRequest: async id => ({ requestId: id, status: "cancelling" as const }), resumeRequest: async () => { throw new ConflictError("running"); } });
+  });
+
+  test("cancel and resume only reach a request through its own resource", async () => {
+    let cancelled = 0;
+    let resumed = 0;
+    await withServer(async baseUrl => {
+      expect((await post(`${baseUrl}/v1/labours`, labourBody)).status).toBe(202);
+      for (const action of ["cancel", "resume"]) {
+        const response = await post(`${baseUrl}/v1/parts/${requestId}/${action}`, {});
+        expect(response.status, action).toBe(404);
+        expect(await response.json()).toMatchObject({ error: { code: "NOT_FOUND" } });
+      }
+      expect((await post(`${baseUrl}/v1/labours/${requestId}/cancel`, {})).status).toBe(200);
+      expect((await post(`${baseUrl}/v1/labours/00000000-0000-4000-8000-0000000000ff/resume`, {})).status).toBe(404);
+    }, { cancelRequest: async id => { cancelled++; return { requestId: id, status: "cancelled" as const }; }, resumeRequest: async () => { resumed++; return { requestId, resumedAtUnit: "REF04" }; } });
+    expect(cancelled).toBe(1);
+    expect(resumed).toBe(0);
   });
 
   test("model options list the authorised families as ready selections", async () => {

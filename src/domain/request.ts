@@ -46,6 +46,8 @@ export type UnitSummary = {
   path: string;
   status: UnitStatus;
   fileName?: string;
+  /** Id of the export launched in Renault; it lets a resumed run keep waiting for it instead of launching a second one. */
+  remoteRequestId?: string;
   reused?: boolean;
   remoteStatus?: string;
   error?: string;

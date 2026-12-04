@@ -1,4 +1,6 @@
+import { Readable } from "node:stream";
 import { UpstreamError } from "@pablosla/core-reader/domain/errors";
+import { isTransientNetworkError } from "@pablosla/core-reader/application/job-lifecycle";
 import { TokenError, type AccessTokenProvider, type TokenResponse } from "@pablosla/core-reader/infrastructure/auth/token-pool";
 import type { RenaultApi } from "../../application/ports/renault-api.js";
 import type { Json, RenaultQuery } from "../../domain/renault-query.js";
@@ -15,20 +17,21 @@ export type RenaultClientSettings = {
 };
 
 class RenaultApiError extends UpstreamError {
-  constructor(message: string, readonly status?: number) {
-    super(message, status === undefined ? undefined : { status });
+  constructor(message: string, readonly status?: number, options?: ErrorOptions) {
+    super(message, status === undefined ? undefined : { status }, options);
     this.name = "RenaultApiError";
   }
 }
 
 const joinUrl = (base: string, path: string) => /^https?:\/\//i.test(path) ? path : `${base.replace(/\/$/, "")}/${path.replace(/^\//, "")}`;
 
+/** Messages name the service, never the path: some paths carry the account e-mail, and error messages end up in Redis, logs and API responses. */
 async function jsonResponse(response: Response, service: string): Promise<Json> {
   const text = await response.text();
   let body: any;
   try { body = text ? JSON.parse(text) : {}; } catch { throw new RenaultApiError(`${service} returned invalid JSON`, response.status); }
   if (!response.ok) {
-    const detail = typeof body?.message === "string" ? `: ${body.message}` : typeof body?.errorMessage === "string" ? `: ${body.errorMessage}` : body && Object.keys(body).length ? `: ${JSON.stringify(body).slice(0, 300)}` : "";
+    const detail = typeof body?.message === "string" ? `: ${body.message.slice(0, 200)}` : typeof body?.errorMessage === "string" ? `: ${body.errorMessage.slice(0, 200)}` : "";
     throw new RenaultApiError(`${service} returned HTTP ${response.status}${detail}`, response.status);
   }
   if (!body || typeof body !== "object") throw new RenaultApiError(`${service} returned an invalid object`, response.status);
@@ -36,8 +39,12 @@ async function jsonResponse(response: Response, service: string): Promise<Json> 
 }
 
 const network = (service: string) => (error: unknown): never => {
-  throw new RenaultApiError(`${service} request failed: ${error instanceof Error ? error.message : String(error)}`);
+  throw new RenaultApiError(`${service} request failed: ${error instanceof Error ? error.message : String(error)}`, undefined, { cause: error });
 };
+
+const TRANSIENT_STATUSES = new Set([408, 429, 502, 503, 504]);
+const isTransient = (error: unknown) => error instanceof RenaultApiError && (error.status === undefined ? isTransientNetworkError(error.cause ?? error) : TRANSIENT_STATUSES.has(error.status));
+const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 const asTokenError = (error: unknown) => new TokenError(error instanceof Error ? error.message : String(error), error instanceof RenaultApiError ? error.status : undefined);
 
@@ -85,42 +92,54 @@ export function createGigyaTokenRequest(settings: RenaultClientSettings, fetcher
 export class RenaultClient implements RenaultApi {
   constructor(private readonly settings: RenaultClientSettings, private readonly tokens: AccessTokenProvider, private readonly fetcher: typeof fetch = fetch) {}
 
-  private async request(path: string, init: RequestInit = {}): Promise<Json> {
+  /** `label` names the call in errors (never the path). Calls that only read, or ask for a status, are retried on transient failures; launching an export is not. */
+  private async request(path: string, label: string, init: RequestInit = {}, options: { retry?: boolean } = {}): Promise<Json> {
+    const attempts = options.retry === false ? 1 : 3;
+    for (let attempt = 0; ; attempt++) {
+      try { return await this.requestOnce(path, label, init); }
+      catch (error) {
+        if (attempt + 1 >= attempts || !isTransient(error)) throw error;
+        await pause(500 * 2 ** attempt);
+      }
+    }
+  }
+
+  private async requestOnce(path: string, label: string, init: RequestInit): Promise<Json> {
     let token = await this.tokens.getAccessToken();
     for (let attempt = 0; ; attempt++) {
       const headers = new Headers(init.headers);
       headers.set("Accept", "application/json");
       headers.set("Content-Type", "application/json");
       headers.set("Authorization", `Bearer ${token}`);
-      const response = await this.fetcher(joinUrl(this.settings.apiBase, path), { ...init, headers, signal: AbortSignal.timeout(this.settings.timeoutMs) }).catch(network(path));
+      const response = await this.fetcher(joinUrl(this.settings.apiBase, path), { ...init, headers, signal: AbortSignal.timeout(this.settings.timeoutMs) }).catch(network(label));
       if (response.status === 401 && attempt === 0) {
         await response.body?.cancel();
         token = await this.tokens.renewAccessToken(token);
         continue;
       }
-      return jsonResponse(response, path);
+      return jsonResponse(response, label);
     }
   }
 
   applicability() {
-    return this.request(`v1/apigee/partnerApplicability/GIGYAUSER/${encodeURIComponent(this.settings.email)}`, { method: "POST", body: JSON.stringify({}) });
+    return this.request(`v1/apigee/partnerApplicability/GIGYAUSER/${encodeURIComponent(this.settings.email)}`, "ASMDOR applicability", { method: "POST", body: JSON.stringify({}) });
   }
 
   profileData(commercialName: string) {
-    return this.request(`rest/v1/profile/getProfileData/${encodeURIComponent(commercialName)}`);
+    return this.request(`rest/v1/profile/getProfileData/${encodeURIComponent(commercialName)}`, "ASMDOR profile");
   }
 
   queries(profileValue: string, role: string) {
-    return this.request(`rest/v1/query/get/profile/${encodeURIComponent(profileValue)}`, { method: "POST", body: JSON.stringify(role) });
+    return this.request(`rest/v1/query/get/profile/${encodeURIComponent(profileValue)}`, "ASMDOR queries", { method: "POST", body: JSON.stringify(role) });
   }
 
   nonConfidentialFamilies(familyType: string, profile: string, brand: unknown) {
-    return this.request("rest/newDialo/getNonConfidentialFamily", { method: "POST", body: JSON.stringify({ familyType, profile, brand }) });
+    return this.request("rest/newDialo/getNonConfidentialFamily", "ASMDOR families", { method: "POST", body: JSON.stringify({ familyType, profile, brand }) });
   }
 
   async status(query: RenaultQuery, payload: Json, fileName: string): Promise<Json> {
     try {
-      return await this.request("rest/v1/requestquery/get/status", {
+      return await this.request("rest/v1/requestquery/get/status", "ASMDOR status", {
         method: "POST",
         body: JSON.stringify({ ...payload, queryLabel: `${query.queryCode} - ${query.queryDesc}`, queryid: query.id, fileName }),
       });
@@ -131,21 +150,22 @@ export class RenaultClient implements RenaultApi {
   }
 
   async launch(query: RenaultQuery, payload: Json): Promise<void> {
-    await this.request(query.queryService, { method: "POST", body: JSON.stringify(payload) });
+    await this.request(query.queryService, "ASMDOR launch", { method: "POST", body: JSON.stringify(payload) }, { retry: false });
   }
 
   history() {
-    return this.request(`rest/v1/history/get/${encodeURIComponent(this.settings.email)}`, { method: "POST", body: JSON.stringify({ headers: { "Content-Type": "application/json" } }) });
+    return this.request(`rest/v1/history/get/${encodeURIComponent(this.settings.email)}`, "ASMDOR history", { method: "POST", body: JSON.stringify({ headers: { "Content-Type": "application/json" } }) });
   }
 
   downloadUrl(filePath: string, fileName: string, queryCode: string) {
-    return this.request("rest/s3/get/downloadURL", { method: "POST", body: JSON.stringify({ filePath, fileName, queryCode }) });
+    return this.request("rest/s3/get/downloadURL", "ASMDOR download URL", { method: "POST", body: JSON.stringify({ filePath, fileName, queryCode }) });
   }
 
-  /** A direct GET to the presigned URL: it must not receive the ASMDOR bearer token. */
+  /** A direct GET to the presigned URL: it must not receive the ASMDOR bearer token. The body is returned as a stream, never read into memory. */
   async download(url: string) {
     const response = await this.fetcher(url, { signal: AbortSignal.timeout(this.settings.downloadTimeoutMs) }).catch(network("Renault download"));
     if (!response.ok) throw new RenaultApiError(`Renault download returned HTTP ${response.status}`, response.status);
-    return { bytes: new Uint8Array(await response.arrayBuffer()), contentType: response.headers.get("content-type") };
+    if (!response.body) throw new RenaultApiError("Renault download has no body", response.status);
+    return { stream: Readable.fromWeb(response.body as never), contentType: response.headers.get("content-type") };
   }
 }

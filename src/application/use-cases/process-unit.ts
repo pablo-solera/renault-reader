@@ -1,4 +1,4 @@
-import { applicationErrorCodes, type ApplicationErrorCode } from "@pablosla/core-reader/domain/errors";
+import { errorCodeOf as coreErrorCodeOf, type ApplicationErrorCode } from "@pablosla/core-reader/domain/errors";
 import { RequestAbortedError } from "@pablosla/core-reader/shared/retry";
 import type { RenaultRequestState, UnitSummary } from "../../domain/request.js";
 import { familyUnits } from "../../domain/units.js";
@@ -31,10 +31,15 @@ const TERMINAL = new Set(["completed", "cancelled"]);
 const withUnit = (units: UnitSummary[], index: number, patch: Partial<UnitSummary>) => units.map((unit, i) => i === index ? { ...unit, ...patch } : unit);
 const messageOf = (error: unknown) => error instanceof Error ? `${error.name}: ${error.message}` : String(error);
 
+/** The error code stored with a failed request. A rejected Renault login is an unavailable service, not an internal error. */
 export function errorCodeOf(error: unknown): ApplicationErrorCode {
-  const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
-  if (typeof error === "object" && error !== null && (error as { name?: unknown }).name === "TokenError") return "UNAVAILABLE";
-  return (applicationErrorCodes as readonly unknown[]).includes(code) ? code as ApplicationErrorCode : "INTERNAL_ERROR";
+  const code = coreErrorCodeOf(error);
+  return code === "INTERNAL_ERROR" && error instanceof Error && error.name === "TokenError" ? "UNAVAILABLE" : code;
+}
+
+/** Another run owns the request now: this one must stop without touching its state. */
+export class StaleRunError extends Error {
+  constructor() { super("The request is owned by another run"); this.name = "StaleRunError"; }
 }
 
 /** Runs one BullMQ job: one Renault export. Chains the next unit's job, derives the PR08/PR03 units after REF04 and REF05, or completes the request. */
@@ -50,7 +55,11 @@ export async function processUnitUseCase(data: RequestJob, dependencies: Process
   const cancelled = async (): Promise<ProcessResult> => { await dependencies.cancellation.finalize(requestId); return { kind: "cancelled" }; };
   if (await dependencies.cancellation.isRequested(requestId)) return cancelled();
 
-  await dependencies.state.update(requestId, { status: "running", stage: `${unit.unit}:starting`, units: withUnit(state.units, index, { status: "running" }) });
+  try { await dependencies.state.update(requestId, { status: "running", stage: `${unit.unit}:starting`, units: withUnit(state.units, index, { status: "running" }) }); }
+  catch (error) {
+    if (error instanceof StaleRunError) return { kind: "skipped", reason: "stale" };
+    throw error;
+  }
   let chain: Promise<unknown> = Promise.resolve();
   const onStage = (stage: string, details?: { remoteRequestId?: string; fileName?: string }) => {
     const update = chain.then(async () => {
@@ -59,11 +68,15 @@ export async function processUnitUseCase(data: RequestJob, dependencies: Process
       const cancelling = await dependencies.cancellation.isRequested(requestId);
       await dependencies.state.update(requestId, {
         status: cancelling ? "cancelling" : "running", stage: `${unit.unit}:${cancelling ? "cancelling" : stage}`,
-        ...(details?.fileName ? { units: withUnit(current.units, index, { fileName: details.fileName }) } : {}),
+        ...(details?.fileName || details?.remoteRequestId ? { units: withUnit(current.units, index, { ...(details.fileName ? { fileName: details.fileName } : {}), ...(details.remoteRequestId ? { remoteRequestId: details.remoteRequestId } : {}) }) } : {}),
       });
     });
     chain = update.catch(() => undefined);
-    return update;
+    // A stale run must stop; any other failure of this informative write must not abort an extraction that may have waited for hours.
+    return update.catch(error => {
+      if (error instanceof StaleRunError) throw error;
+      dependencies.logger.error("progress_update_failed", { requestId, unit: unit.unit, error: messageOf(error) });
+    });
   };
 
   try {
@@ -95,6 +108,7 @@ export async function processUnitUseCase(data: RequestJob, dependencies: Process
     dependencies.logger.info("extraction_completed", { requestId, units: units.length });
     return { kind: "completed" };
   } catch (error) {
+    if (error instanceof StaleRunError) return { kind: "skipped", reason: "stale" };
     if (await dependencies.cancellation.isRequested(requestId)) return cancelled();
     if (error instanceof RequestAbortedError && dependencies.worker.isShuttingDown()) {
       const current = (await dependencies.state.get(requestId)) ?? state;

@@ -5,7 +5,7 @@ import { createJsonLogger } from "@pablosla/core-reader/shared/logger";
 import { UnavailableError } from "@pablosla/core-reader/domain/errors";
 import { createRedisClient } from "@pablosla/core-reader/infrastructure/redis/client";
 import { createCancellationFlags, createRunHeartbeat } from "@pablosla/core-reader/infrastructure/redis/run-state";
-import { loadConfig, requireRenaultCredentials, type AppConfig } from "../config.js";
+import { loadConfig, storageIdentity, requireRenaultCredentials, type AppConfig } from "../config.js";
 import { createApp } from "../app.js";
 import { createRedisRequestRepository, redisNamespace } from "../infrastructure/redis/request-repository.js";
 import { createRedisScopeLocks } from "../infrastructure/redis/scope-locks.js";
@@ -58,7 +58,7 @@ export function createRenaultContainer(settings: AppConfig = loadConfig(process.
   const jobs = createJobsRuntime({
     settings, redis, logger, repository: requests.repository, requests,
     queue: queue.port,
-    locks: createRedisScopeLocks(redis, { bucket: settings.S3_BUCKET, ttlMs: settings.STATE_TTL_SECONDS * 1000 }),
+    locks: createRedisScopeLocks(redis, { bucket: storageIdentity(settings), ttlMs: settings.STATE_TTL_SECONDS * 1000 }),
     flags: createCancellationFlags(redis, { namespace: redisNamespace, scope: "request", ttlSeconds: settings.STATE_TTL_SECONDS }),
     heartbeat: createRunHeartbeat(redis, { namespace: redisNamespace, scope: "request" }),
     store,

@@ -1,3 +1,4 @@
+import { assertDisposableRedis } from "@pablosla/core-reader/testing/integration-guard";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Server } from "node:http";
 import { strToU8, zipSync } from "fflate";
@@ -88,6 +89,8 @@ let base: string;
 let worker: Awaited<ReturnType<RenaultContainer["jobs"]["createWorker"]>>;
 
 beforeAll(async () => {
+  // flushdb is only allowed on the Redis reserved for these tests (see scripts/run-integration-tests.ts).
+  assertDisposableRedis(config.REDIS_URL, 46379);
   container = createRenaultContainer(config, { cancelPollMs: 100 });
   await container.redis.flushdb();
   await container.objectStorage.ensureBucket();
